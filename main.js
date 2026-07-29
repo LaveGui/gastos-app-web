@@ -2071,7 +2071,7 @@ async function handleFormSubmit(e) {
 
     const data = { 
         categoria: modalState.category, 
-        // Este es el monto original que escribes en la pantalla (ej: 40)
+        // Monto original capturado de la UI
         monto: parseFloat(formData.get('monto').replace(',', '.')), 
         detalle: detalle, 
         esCompartido: formData.get('esCompartido') === 'on' 
@@ -2103,16 +2103,16 @@ async function handleFormSubmit(e) {
         triggerHaptic('success'); 
 
         if (action === 'addExpense') {
-            // Extraemos el objeto receipt de forma tolerante a la estructura de tu apiService
-            const receiptData = result.data?.receipt || result.receipt || (result.data ? result.data : null);
-            const budgetData = result.data?.budgetInfo || result.budgetInfo;
+            // 🔍 CAPTURA TOLERANTE Y MULTI-CAPA DEL RECIBO Y EL ROW ID
+            // El backend devuelve los datos directamente en result.data
+            const receiptData = result.data?.receipt || result.receipt || result.data || result;
+            const budgetData = result.data?.budgetInfo || result.budgetInfo || result.data?.summary;
 
-            // 🔍 CAPTURA MULTI-CAPA DEL ROW ID
-            // Buscamos el ID en el receipt, en la raíz del result, o donde sea que venga
-            const serverRowId = receiptData?.rowId || result.rowId || result.data?.rowId || (result.data?.data?.rowId);
+            // Extraemos el ID considerando variantes de minúsculas/mayúsculas (rowid vs rowId)
+            const serverRowId = receiptData?.rowid || receiptData?.rowId || result.rowid || result.rowId;
 
-            // 📝 LOGS DE DIAGNÓSTICO (Míralos en la consola del navegador pulsando F12)
-            console.log("=== CONTROL DE FLUJO API ===");
+            // 📝 LOGS DE DIAGNÓSTICO
+            console.log("=== CONTROL DE FLUJO API (CORREGIDO) ===");
             console.log("1. Objeto de respuesta crudo:", result);
             console.log("2. Datos de recibo extraídos:", receiptData);
             console.log("3. ID de fila definitivo detectado:", serverRowId);
@@ -2124,7 +2124,7 @@ async function handleFormSubmit(e) {
                     receiptData, 
                     budgetData,
                     data.monto, 
-                    serverRowId // Pasamos el ID verificado a la tarjeta de éxito
+                    serverRowId // Envia el ID verificado correctamente
                 );
             } else {
                 showToast('Gasto guardado con éxito', 'success');
@@ -2141,7 +2141,6 @@ async function handleFormSubmit(e) {
     } finally { 
         hideLoader(); 
     }
-      
 }
 
 function updateState(data) {
