@@ -72,16 +72,6 @@ function loadInitialDataWithCache() {
     });
 }
 
-function updateState(data) {
-    if (data.summary) {
-        state.totalSummary = data.summary.find(item => item.detalle?.toLowerCase() === 'total');
-        state.categories = data.summary.filter(item => item.detalle?.toLowerCase() !== 'total' && item.presupuesto > 0);
-    }
-    if (data.huchas) state.huchas = data.huchas;
-    if (data.history) state.history = data.history;
-    if (data.monthlyExpenses) state.monthlyExpenses = data.monthlyExpenses;
-}
-
 // --- ROUTER Y NAVEGACIÓN ---
 
 const router = { dashboard: renderDashboardView, gastos: renderGastosView, informes: renderInformesView, invertir: renderInvertirView, hipoteca: renderHipotecaView };
@@ -769,12 +759,13 @@ async function renderGastosView() {
 async function renderInformesView() {
     renderViewShell('Informes', `
         <div class="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 mb-8 animate-fade-in">
-            <h2 class="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Evolución Histórica</h2>
-            <div id="informes-filters" class="flex overflow-x-auto pb-2 gap-2" style="scrollbar-width: none; -ms-overflow-style: none;"></div>
-            <style>#informes-filters::-webkit-scrollbar { display: none; }</style> 
-            <div class="h-64 mt-4 relative">
+            <h2 class="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Evolución por categoría</h2>
+            <select id="compare-category" class="block w-full rounded-xl border-gray-200 bg-gray-50 text-gray-700 shadow-sm p-3 font-medium cursor-pointer"></select>
+            <div class="h-56 mt-4 relative">
                 <canvas id="history-chart"></canvas>
             </div>
+            <div id="compare-stats" class="mt-4"></div>
+            <div id="compare-table" class="mt-3"></div>
         </div>
         
         <div id="fugas-container" class="mb-8 animate-fade-in">
@@ -816,8 +807,7 @@ async function renderInformesView() {
         hideLoader();
     }
 
-    populateInformesFilters();
-    updateHistoryChart(['Total']);
+    setupCategoryComparison();
     populateMonthSelector();
     loadMortgageComponent(); 
     $('#month-selector').addEventListener('change', handleMonthSelection);
@@ -940,136 +930,6 @@ function renderFugasWidget() {
     }
 
     container.innerHTML = fugasHTML;
-}
-
-function populateInformesFilters() {
-    const filtersContainer = $('#informes-filters');
-    if (!filtersContainer) return;
-    const uniqueCategories = [...new Set((state.history || []).map(item => item.categoria))].filter(Boolean);
-    const allCategories = ['Total', ...uniqueCategories.filter(cat => cat.toLowerCase() !== 'total')];
-
-    // Estilos modernos para los "chips" (píldoras)
-    const baseClass = "filter-chip flex-shrink-0 px-4 py-2 rounded-full text-sm font-semibold transition-all duration-200 border cursor-pointer select-none";
-    const inactiveClass = "bg-white text-gray-500 border-gray-200 hover:bg-gray-50";
-    const activeClass = "is-active bg-gray-800 text-white border-gray-800 shadow-md transform scale-105";
-
-    filtersContainer.innerHTML = allCategories.map(cat => 
-        `<div class="${baseClass} ${inactiveClass}" data-category="${cat}">${cat}</div>`
-    ).join('');
-
-    filtersContainer.addEventListener('click', e => {
-        const chip = e.target.closest('.filter-chip');
-        if (!chip) return;
-        
-        if (typeof triggerHaptic === 'function') triggerHaptic('light');
-
-        // Toggle visual classes
-        const isActive = chip.classList.contains('is-active');
-        if (isActive) {
-            chip.className = `${baseClass} ${inactiveClass}`;
-        } else {
-            chip.className = `${baseClass} ${activeClass}`;
-        }
-        
-        const selectedCategories = [...$$('.filter-chip.is-active')].map(c => c.dataset.category);
-        if (selectedCategories.length === 0) {
-            updateHistoryChart(['Total']);
-            const totalChip = filtersContainer.querySelector('[data-category="Total"]');
-            if(totalChip) totalChip.className = `${baseClass} ${activeClass}`;
-        } else {
-            updateHistoryChart(selectedCategories);
-        }
-    });
-    
-    // Activar 'Total' por defecto
-    const totalChip = filtersContainer.querySelector('[data-category="Total"]');
-    if(totalChip) totalChip.className = `${baseClass} ${activeClass}`;
-}
-
-function updateHistoryChart(selectedCategories) {
-    if (state.activeChart) state.activeChart.destroy();
-    const chartCanvas = document.getElementById('history-chart');
-    if (!chartCanvas) return;
-
-    const historyData = (state.history || [])
-        .map(d => ({ ...d, ano: parseInt(d.ano, 10), gasto: parseFloat(d.gasto), monthNumber: getMonthNumberFromName(d.mes) }))
-        .filter(d => d.mes && !isNaN(d.ano) && d.ano > 0 && !isNaN(d.gasto) && d.monthNumber > -1)
-        .sort((a,b) => (a.ano * 100 + a.monthNumber) - (b.ano * 100 + b.monthNumber));
-
-    const labels = [...new Set(historyData.map(d => `${d.mes.substring(0,3)} ${d.ano}`))];
-    const ctx = chartCanvas.getContext('2d');
-
-    // Crear un degradado azul elegante para el fondo (Estilo Fintech)
-    let gradient = ctx.createLinearGradient(0, 0, 0, 300);
-    gradient.addColorStop(0, 'rgba(37, 99, 235, 0.2)'); // Azul suave transparente arriba
-    gradient.addColorStop(1, 'rgba(37, 99, 235, 0)');   // Transparente total abajo
-
-    const datasets = selectedCategories.map((cat, index) => {
-        const data = labels.map(label => {
-            const [mesAbbr, anoStr] = label.split(' ');
-            const entry = historyData.find(d => d.mes.substring(0, 3).toLowerCase() === mesAbbr.toLowerCase() && d.ano === parseInt(anoStr, 10) && normalizeString(d.categoria) === normalizeString(cat));
-            return entry ? entry.gasto : 0;
-        });
-        
-        const isTotal = cat.toLowerCase() === 'total';
-        const colors = ['#2563eb', '#dc2626', '#16a34a', '#f59e0b', '#7c3aed', '#ec4899'];
-        const lineColor = isTotal ? '#2563eb' : colors[index % colors.length];
-
-        return { 
-            label: cat, 
-            data, 
-            borderColor: lineColor, 
-            backgroundColor: isTotal ? gradient : 'transparent', // Solo rellenar si es Total para no ensuciar
-            fill: isTotal, 
-            tension: 0.4, // Curva suave
-            borderWidth: 3, // Línea más gordita
-            pointRadius: 0, // Ocultar puntos feos por defecto
-            pointHoverRadius: 6, // Mostrar punto grande al pasar el dedo
-            pointBackgroundColor: '#ffffff',
-            pointBorderColor: lineColor,
-            pointBorderWidth: 2
-        };
-    });
-
-    state.activeChart = new Chart(ctx, { 
-        type: 'line', 
-        data: { labels, datasets }, 
-        options: {
-            responsive: true, 
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false,
-            },
-            plugins: { 
-                legend: { display: false }, // Ocultamos la leyenda porque ya tenemos las píldoras arriba
-                tooltip: {
-                    backgroundColor: 'rgba(17, 24, 39, 0.9)', // Tooltip oscuro premium
-                    titleFont: { size: 13, family: "'Inter', sans-serif" },
-                    bodyFont: { size: 14, weight: 'bold', family: "'Inter', sans-serif" },
-                    padding: 12,
-                    cornerRadius: 8,
-                    displayColors: true,
-                    callbacks: {
-                        label: function(context) {
-                            return ` ${context.dataset.label}: ${context.parsed.y.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })}`;
-                        }
-                    }
-                }
-            },
-            scales: { 
-                y: { 
-                    beginAtZero: true,
-                    grid: { color: '#f3f4f6', drawBorder: false }, // Líneas horizontales muy suaves
-                    ticks: { color: '#9ca3af', font: { size: 11 }, maxTicksLimit: 6 }
-                }, 
-                x: { 
-                    grid: { display: false, drawBorder: false }, // Sin líneas verticales
-                    ticks: { color: '#9ca3af', font: { size: 11 }, maxRotation: 0, autoSkipPadding: 15 }
-                } 
-            }
-        } 
-    });
 }
 
 // 4. INVERTIR
@@ -1556,64 +1416,6 @@ async function handleReportCategoryClick(categoryItem) {
     }
 }
 
-function populateInformesFilters() {
-    const filtersContainer = $('#informes-filters');
-    if (!filtersContainer) return;
-    const uniqueCategories = [...new Set((state.history || []).map(item => item.categoria))].filter(Boolean);
-    const allCategories = ['Total', ...uniqueCategories.filter(cat => cat.toLowerCase() !== 'total')];
-
-    filtersContainer.innerHTML = allCategories.map(cat => `<button class="filter-chip px-3 py-1 border rounded-full text-sm transition" data-category="${cat}">${cat}</button>`).join('');
-
-    filtersContainer.addEventListener('click', e => {
-        const chip = e.target.closest('.filter-chip');
-        if (!chip) return;
-        chip.classList.toggle('is-active');
-        chip.classList.toggle('bg-blue-600', chip.classList.contains('is-active'));
-        chip.classList.toggle('text-white', chip.classList.contains('is-active'));
-        const selectedCategories = [...$$('.filter-chip.is-active')].map(c => c.dataset.category);
-        if (selectedCategories.length === 0) {
-            updateHistoryChart(['Total']);
-            filtersContainer.querySelector('[data-category="Total"]')?.classList.add('is-active', 'bg-blue-600', 'text-white');
-        } else {
-            updateHistoryChart(selectedCategories);
-        }
-    });
-    filtersContainer.querySelector('[data-category="Total"]')?.classList.add('is-active', 'bg-blue-600', 'text-white');
-}
-
-function updateHistoryChart(selectedCategories) {
-    if (state.activeChart) state.activeChart.destroy();
-    const chartCanvas = document.getElementById('history-chart');
-    if (!chartCanvas) return;
-
-    const historyData = (state.history || [])
-        .map(d => ({ ...d, ano: parseInt(d.ano, 10), gasto: parseFloat(d.gasto), monthNumber: getMonthNumberFromName(d.mes) }))
-        .filter(d => d.mes && !isNaN(d.ano) && d.ano > 0 && !isNaN(d.gasto) && d.monthNumber > -1)
-        .sort((a,b) => (a.ano * 100 + a.monthNumber) - (b.ano * 100 + b.monthNumber));
-
-    const labels = [...new Set(historyData.map(d => `${d.mes.substring(0,3)} ${d.ano}`))];
-    const datasets = selectedCategories.map((cat, index) => {
-        const data = labels.map(label => {
-            const [mesAbbr, anoStr] = label.split(' ');
-            const entry = historyData.find(d => d.mes.substring(0, 3).toLowerCase() === mesAbbr.toLowerCase() && d.ano === parseInt(anoStr, 10) && normalizeString(d.categoria) === normalizeString(cat));
-            return entry ? entry.gasto : 0;
-        });
-        const colors = ['#0284C7', '#DC2626', '#16A34A', '#F97316', '#7C3AED'];
-        return { label: cat, data, borderColor: colors[index % colors.length], fill: false, tension: 0.1 };
-    });
-
-    state.activeChart = new Chart(chartCanvas.getContext('2d'), { 
-        type: 'line', 
-        data: { labels, datasets }, 
-        options: {
-            responsive: true, maintainAspectRatio: false,
-            elements: { line: { tension: 0.4 }, point: { radius: 3 } },
-            plugins: { legend: { position: 'top' } },
-            scales: { y: { beginAtZero: true }, x: { grid: { display: false } } }
-        } 
-    });
-}
-
 // C. Asistente Inversión
 // main.js - Reemplaza loadInvestmentAssistant COMPLETA
 
@@ -1858,7 +1660,9 @@ function openModal(category = null, defaultDate = null, editGasto = null) {
         editModeId: editGasto ? editGasto.rowid : null,
         editMonto: editGasto ? editGasto.monto : null,
         // Limpiamos el detalle si coincide con la categoría para no ensuciar el input
-        editDetalle: editGasto ? (editGasto.detalle !== editGasto.categoria ? editGasto.detalle : '') : null
+        editDetalle: editGasto ? (editGasto.detalle !== editGasto.categoria ? editGasto.detalle : '') : null,
+        personalItems: [],
+        draftCompartido: false
     };
 
     let container = $('#expense-modal');
@@ -2009,6 +1813,21 @@ function renderStep2() {
     const defaultDetalle = modalState.editDetalle !== null ? modalState.editDetalle : '';
     const btnText = modalState.editModeId ? 'Actualizar Gasto' : 'Guardar Gasto';
 
+    const calcHtml = (modalState.category === 'Super' && !modalState.editModeId) ? `
+            <div class="border border-gray-200 rounded-xl p-3 bg-gray-50">
+                <button type="button" id="calc-toggle" class="w-full flex justify-between items-center text-sm font-medium text-gray-700">
+                    <span>🧮 Productos solo míos</span><span id="calc-toggle-icon" class="text-lg">+</span>
+                </button>
+                <div id="calc-body" class="hidden mt-3 space-y-3">
+                    <div class="flex gap-2">
+                        <input type="text" id="calc-item" inputmode="decimal" placeholder="Precio del producto" autocomplete="off" class="flex-1 p-2 border-gray-300 rounded-lg">
+                        <button type="button" id="calc-add" class="px-4 bg-gray-800 text-white rounded-lg font-bold text-lg">+</button>
+                    </div>
+                    <div id="calc-chips" class="flex flex-wrap gap-2"></div>
+                    <div id="calc-summary" class="text-sm text-gray-600"></div>
+                </div>
+            </div>` : '';
+
     const formHtml = `
         <form id="step2-form" class="space-y-5 animate-fade-in pb-40"> ${extraFields}
             <div>
@@ -2025,9 +1844,10 @@ function renderStep2() {
                 <input type="text" name="detalle" id="detalle" class="block w-full p-3 text-gray-900 border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500" placeholder="Ej: Cena, Regalo..." value="${defaultDetalle}">
             </div>
             <div class="flex items-center pt-2">
-                <input type="checkbox" id="esCompartido" name="esCompartido" class="h-5 w-5 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
+                <input type="checkbox" id="esCompartido" name="esCompartido" ${modalState.draftCompartido ? 'checked' : ''} class="h-5 w-5 text-blue-600 border-gray-300 rounded focus:ring-blue-500">
                 <label for="esCompartido" class="ml-2 block text-sm text-gray-900">Gasto Compartido (50%)</label>
             </div>
+            ${calcHtml}
             
             <button type="submit" class="w-full bg-blue-600 text-white font-bold py-4 rounded-xl shadow-lg hover:bg-blue-700 transition transform active:scale-95 mt-4 mb-10">
                 ${btnText}
@@ -2047,12 +1867,17 @@ function renderStep2() {
     $$('.super-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             triggerHaptic('light');
+            const m = $('#monto'), d = $('#detalle'), c = $('#esCompartido');
+            if (m) modalState.editMonto = m.value;
+            if (d) modalState.editDetalle = d.value;
+            if (c) modalState.draftCompartido = c.checked;
             modalState.subCategory = btn.dataset.super;
             renderStep2(); 
         });
     });
 
     $('#step2-form').addEventListener('submit', handleFormSubmit);
+    setupSuperCalculator();
 }
 
 async function handleFormSubmit(e) {
@@ -2088,6 +1913,14 @@ async function handleFormSubmit(e) {
 
     if (modalState.defaultDate) data.fecha = modalState.defaultDate;
 
+    // Calculadora del súper: productos solo del usuario -> se guardan como gasto aparte
+    const personalTotal = getPersonalTotal();
+    const useSplit = !modalState.editModeId && modalState.category === 'Super' && personalTotal > 0;
+    if (useSplit && personalTotal >= data.monto) {
+        showToast('Tus productos suman igual o más que el ticket.', 'error');
+        return;
+    }
+
     closeModal();
     showLoader(modalState.editModeId ? 'Actualizando gasto...' : 'Procesando gasto...');
     try {
@@ -2096,6 +1929,14 @@ async function handleFormSubmit(e) {
             action = 'updateExpense';
         } else if (modalState.defaultDate) {
             action = 'addForgottenExpense';
+        }
+
+        if (useSplit) {
+            const base = data.detalle || 'Supermercado';
+            await apiService.call(action, { ...data, monto: personalTotal, detalle: `${base} (míos)`, esCompartido: false });
+            data.monto = Number((data.monto - personalTotal).toFixed(2));
+            data.detalle = `${base} (compartido)`;
+            data.esCompartido = true;
         }
 
         const result = await apiService.call(action, data);
@@ -2644,3 +2485,251 @@ window.showSuccessCard = function(receipt, budgetInfo = null, montoOriginal = nu
         setTimeout(() => window.handleDeleteClick({ target: { closest: () => dummyBtn } }), 200);
     });
 };
+
+// =====================================================================
+// CALCULADORA DEL SÚPER: "Productos solo míos"
+// El ticket se guarda como 2 gastos: (míos) al 100% y (compartido) al 50%.
+// =====================================================================
+
+const SHARED_PCT = 0.5;
+
+function parseMontoInput(value) {
+    const n = parseFloat(String(value || '').replace(',', '.'));
+    return isNaN(n) ? 0 : n;
+}
+
+function formatEuro(n) {
+    return n.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+}
+
+function getPersonalTotal() {
+    return Number((modalState.personalItems || []).reduce((a, b) => a + b, 0).toFixed(2));
+}
+
+function updateCalcSummary() {
+    const chips = $('#calc-chips');
+    const summary = $('#calc-summary');
+    if (!chips || !summary) return;
+
+    const items = modalState.personalItems || [];
+    chips.innerHTML = items.map((v, i) =>
+        `<button type="button" class="calc-chip px-3 py-1 bg-white border border-gray-300 rounded-full text-sm font-medium text-gray-700" data-index="${i}">${formatEuro(v)} &times;</button>`
+    ).join('');
+
+    const total = parseMontoInput($('#monto') ? $('#monto').value : '');
+    const mine = getPersonalTotal();
+
+    if (mine === 0) {
+        summary.textContent = 'Suma el precio de cada producto que no se comparte.';
+        return;
+    }
+    if (total <= 0) {
+        summary.innerHTML = `Míos: <b>${formatEuro(mine)}</b><br>Pon el total del ticket arriba.`;
+        return;
+    }
+    const shared = Number((total - mine).toFixed(2));
+    if (shared <= 0) {
+        summary.innerHTML = '<span class="text-red-600 font-medium">Tus productos suman igual o más que el ticket.</span>';
+        return;
+    }
+    const myTotal = Number((mine + shared * SHARED_PCT).toFixed(2));
+    summary.innerHTML = `Míos: <b>${formatEuro(mine)}</b><br>Compartido: <b>${formatEuro(shared)}</b><br>Tu gasto total: <b>${formatEuro(myTotal)}</b>`;
+}
+
+function setupSuperCalculator() {
+    const toggle = $('#calc-toggle');
+    if (!toggle) return;
+    const body = $('#calc-body');
+    const input = $('#calc-item');
+    const icon = $('#calc-toggle-icon');
+
+    const addItem = () => {
+        const v = parseMontoInput(input.value);
+        if (v <= 0) return;
+        modalState.personalItems.push(Number(v.toFixed(2)));
+        input.value = '';
+        input.focus();
+        const cb = $('#esCompartido');
+        if (cb) cb.checked = true; // el resto del ticket es compartido
+        triggerHaptic('light');
+        updateCalcSummary();
+    };
+
+    toggle.addEventListener('click', () => {
+        body.classList.toggle('hidden');
+        const open = !body.classList.contains('hidden');
+        icon.textContent = open ? '−' : '+';
+        if (open) input.focus();
+    });
+    $('#calc-add').addEventListener('click', addItem);
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); addItem(); }
+    });
+    $('#calc-chips').addEventListener('click', (e) => {
+        const chip = e.target.closest('.calc-chip');
+        if (!chip) return;
+        modalState.personalItems.splice(parseInt(chip.dataset.index, 10), 1);
+        triggerHaptic('light');
+        updateCalcSummary();
+    });
+    $('#monto').addEventListener('input', updateCalcSummary);
+
+    if (modalState.personalItems.length > 0) {
+        body.classList.remove('hidden');
+        icon.textContent = '−';
+    }
+    updateCalcSummary();
+}
+
+// =====================================================================
+// COMPARADOR DE PRECIOS POR CATEGORÍA (Informes)
+// Lee state.history (HistorialGastos) y compara mes a mes.
+// =====================================================================
+
+function getCategoryTimeline(category, maxMonths = 12) {
+    const wanted = normalizeString(category);
+    const isTotal = wanted === 'total';
+    const byKey = new Map();
+
+    (state.history || []).forEach(d => {
+        const ano = parseInt(d.ano, 10);
+        const month = getMonthNumberFromName(String(d.mes || ''));
+        const gasto = parseFloat(d.gasto);
+        if (isNaN(ano) || ano <= 0 || month < 0 || isNaN(gasto)) return;
+        if (normalizeString(d.categoria) !== wanted) return;
+        byKey.set(ano * 12 + month, { key: ano * 12 + month, ano, month, gasto, partial: false });
+    });
+
+    const items = [...byKey.values()].sort((a, b) => a.key - b.key).slice(-maxMonths);
+
+    // Mes en curso (aún no archivado): se muestra aparte, sin entrar en promedios
+    const now = new Date();
+    const nowKey = now.getFullYear() * 12 + now.getMonth();
+    if (!byKey.has(nowKey)) {
+        const src = isTotal
+            ? state.totalSummary
+            : (state.categories || []).find(c => normalizeString(c.detalle) === wanted);
+        const v = src ? parseFloat(src.llevagastadoenelmes) : NaN;
+        if (!isNaN(v)) {
+            items.push({ key: nowKey, ano: now.getFullYear(), month: now.getMonth(), gasto: v, partial: true });
+        }
+    }
+
+    // Variación contra el mes completo anterior
+    let prev = null;
+    items.forEach(it => {
+        it.label = `${MESES_CORTOS[it.month]} ${String(it.ano).slice(2)}`;
+        if (it.partial || prev === null) {
+            it.delta = null;
+            it.deltaPct = null;
+        } else {
+            it.delta = it.gasto - prev.gasto;
+            it.deltaPct = prev.gasto > 0 ? (it.delta / prev.gasto) * 100 : null;
+        }
+        if (!it.partial) prev = it;
+    });
+    return items;
+}
+
+const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+function formatDeltaCell(it) {
+    if (it.partial) return '<span class="text-gray-400 text-xs">en curso</span>';
+    if (it.delta === null) return '<span class="text-gray-300">—</span>';
+    if (it.deltaPct !== null && Math.abs(it.deltaPct) < 1) return '<span class="text-gray-500">=</span>';
+    const up = it.delta > 0;
+    const sign = up ? '+' : '−';
+    const pct = it.deltaPct === null ? '' : ` (${sign}${Math.abs(it.deltaPct).toFixed(0)}%)`;
+    return `<span class="${up ? 'text-red-600' : 'text-green-600'} font-semibold">${sign}${formatEuro(Math.abs(it.delta))}${pct}</span>`;
+}
+
+function renderCategoryComparison(category) {
+    const canvas = document.getElementById('history-chart');
+    const statsEl = $('#compare-stats');
+    const tableEl = $('#compare-table');
+    if (!canvas || !statsEl || !tableEl) return;
+
+    if (state.activeChart) { state.activeChart.destroy(); state.activeChart = null; }
+
+    const items = getCategoryTimeline(category);
+    const done = items.filter(i => !i.partial);
+
+    if (items.length === 0) {
+        statsEl.innerHTML = '<p class="text-sm text-gray-400 text-center py-6">Todavía no hay meses archivados para esta categoría.</p>';
+        tableEl.innerHTML = '';
+        return;
+    }
+
+    // Máximo y mínimo (solo con 3+ meses completos para que tenga sentido)
+    let maxIt = null, minIt = null;
+    if (done.length >= 3) {
+        maxIt = done.reduce((a, b) => (b.gasto > a.gasto ? b : a));
+        minIt = done.reduce((a, b) => (b.gasto < a.gasto ? b : a));
+    }
+
+    const colors = items.map(i => {
+        if (i.partial) return '#bfdbfe';
+        if (maxIt && i.key === maxIt.key) return '#ef4444';
+        if (minIt && i.key === minIt.key) return '#22c55e';
+        return '#2563eb';
+    });
+
+    state.activeChart = new Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+            labels: items.map(i => i.label),
+            datasets: [{ data: items.map(i => Number(i.gasto.toFixed(2))), backgroundColor: colors, borderRadius: 6 }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false },
+                datalabels: { display: false },
+                tooltip: { callbacks: { label: (ctx) => ` ${formatEuro(ctx.parsed.y)}` } }
+            },
+            scales: {
+                y: { beginAtZero: true, grid: { color: '#f3f4f6' }, ticks: { color: '#9ca3af', maxTicksLimit: 5 } },
+                x: { grid: { display: false }, ticks: { color: '#9ca3af', maxRotation: 0, autoSkipPadding: 8 } }
+            }
+        }
+    });
+
+    // Resumen
+    if (done.length > 0) {
+        const avg = done.reduce((a, b) => a + b.gasto, 0) / done.length;
+        const box = (title, value, sub = '') =>
+            `<div class="bg-gray-50 rounded-xl p-3 text-center"><p class="text-xs text-gray-500">${title}</p><p class="font-bold text-gray-800">${formatEuro(value)}</p><p class="text-xs text-gray-400">${sub}</p></div>`;
+        statsEl.innerHTML = `<div class="grid grid-cols-3 gap-2">
+            ${box('Promedio', avg, `${done.length} meses`)}
+            ${maxIt ? box('Más alto', maxIt.gasto, maxIt.label) : ''}
+            ${minIt ? box('Más bajo', minIt.gasto, minIt.label) : ''}
+        </div>`;
+    } else {
+        statsEl.innerHTML = '';
+    }
+
+    // Tabla (último mes primero)
+    const rows = [...items].reverse().map(it => `
+        <tr class="border-t border-gray-100">
+            <td class="py-2 pr-2 text-gray-600">${it.label}</td>
+            <td class="py-2 pr-2 text-right font-semibold text-gray-800">${formatEuro(it.gasto)}</td>
+            <td class="py-2 text-right text-sm">${formatDeltaCell(it)}</td>
+        </tr>`).join('');
+    tableEl.innerHTML = `<table class="w-full text-sm">
+        <thead><tr class="text-xs text-gray-400"><th class="text-left font-medium pb-1">Mes</th><th class="text-right font-medium pb-1">Importe</th><th class="text-right font-medium pb-1">Vs. anterior</th></tr></thead>
+        <tbody>${rows}</tbody></table>`;
+}
+
+function setupCategoryComparison() {
+    const select = $('#compare-category');
+    if (!select) return;
+    const cats = [...new Set((state.history || []).map(i => i.categoria))]
+        .filter(c => c && normalizeString(c) !== 'total');
+    select.innerHTML = ['Total', ...cats].map(c => `<option value="${c}">${c}</option>`).join('');
+    select.addEventListener('change', () => {
+        triggerHaptic('light');
+        renderCategoryComparison(select.value);
+    });
+    renderCategoryComparison('Total');
+}
