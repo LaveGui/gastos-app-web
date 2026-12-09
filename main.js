@@ -761,6 +761,17 @@ async function renderInformesView() {
         <div class="bg-white p-5 rounded-3xl shadow-sm border border-gray-100 mb-8 animate-fade-in">
             <h2 class="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Evolución por categoría</h2>
             <select id="compare-category" class="block w-full rounded-xl border-gray-200 bg-gray-50 text-gray-700 shadow-sm p-3 font-medium cursor-pointer"></select>
+            <div class="grid grid-cols-2 gap-2 mt-2">
+                <select id="compare-range" class="block w-full rounded-xl border-gray-200 bg-gray-50 text-gray-700 shadow-sm p-2 text-sm cursor-pointer">
+                    <option value="6">Últimos 6 meses</option>
+                    <option value="12" selected>Últimos 12 meses</option>
+                    <option value="0">Todo el historial</option>
+                </select>
+                <select id="compare-mode" class="block w-full rounded-xl border-gray-200 bg-gray-50 text-gray-700 shadow-sm p-2 text-sm cursor-pointer">
+                    <option value="mes">Por mes</option>
+                    <option value="pago">Por pago</option>
+                </select>
+            </div>
             <div class="h-56 mt-4 relative">
                 <canvas id="history-chart"></canvas>
             </div>
@@ -2583,10 +2594,21 @@ function setupSuperCalculator() {
 
 // =====================================================================
 // COMPARADOR DE PRECIOS POR CATEGORÍA (Informes)
-// Lee state.history (HistorialGastos) y compara mes a mes.
+// Vista "Por mes" o "Por pago" (servicios que se pagan cada varios meses).
 // =====================================================================
 
-function getCategoryTimeline(category, maxMonths = 12) {
+const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+// Categorías que arrancan en vista "Por pago" (agua trimestral, luz/gas a veces bimestrales)
+const PERIODIC_DEFAULT = ['agua', 'luz', 'gas'];
+
+function median(arr) {
+    if (!arr.length) return 1;
+    const s = [...arr].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function getCategoryTimeline(category, range = 12, mode = 'mes') {
     const wanted = normalizeString(category);
     const isTotal = wanted === 'total';
     const byKey = new Map();
@@ -2600,38 +2622,57 @@ function getCategoryTimeline(category, maxMonths = 12) {
         byKey.set(ano * 12 + month, { key: ano * 12 + month, ano, month, gasto, partial: false });
     });
 
-    const items = [...byKey.values()].sort((a, b) => a.key - b.key).slice(-maxMonths);
-
-    // Mes en curso (aún no archivado): se muestra aparte, sin entrar en promedios
+    let all = [...byKey.values()].sort((a, b) => a.key - b.key);
     const now = new Date();
     const nowKey = now.getFullYear() * 12 + now.getMonth();
-    if (!byKey.has(nowKey)) {
+
+    if (mode === 'pago') {
+        // Solo meses con pago; cada pago se mensualiza según los meses desde el anterior
+        all = all.filter(i => i.gasto > 0);
+        const gaps = [];
+        all.forEach((p, i) => {
+            p.span = i > 0 ? p.key - all[i - 1].key : null;
+            if (p.span) gaps.push(p.span);
+        });
+        const typical = median(gaps);
+        all.forEach(p => {
+            p.estimated = p.span === null;
+            if (p.estimated) p.span = typical;
+            p.perMonth = p.gasto / p.span;
+        });
+    } else {
+        all.forEach(i => { i.perMonth = i.gasto; });
+    }
+
+    // Variación contra el movimiento anterior (se calcula antes de recortar el rango)
+    let prev = null;
+    all.forEach(it => {
+        it.label = `${MESES_CORTOS[it.month]} ${String(it.ano).slice(2)}`;
+        if (prev === null) { it.delta = null; it.deltaPct = null; }
+        else {
+            it.delta = it.perMonth - prev.perMonth;
+            it.deltaPct = prev.perMonth > 0 ? (it.delta / prev.perMonth) * 100 : null;
+        }
+        prev = it;
+    });
+
+    const items = range > 0 ? all.filter(i => i.key >= nowKey - range) : all;
+
+    // Mes en curso (no archivado): solo en vista por mes y sin entrar en promedios
+    if (mode === 'mes' && !byKey.has(nowKey)) {
         const src = isTotal
             ? state.totalSummary
             : (state.categories || []).find(c => normalizeString(c.detalle) === wanted);
         const v = src ? parseFloat(src.llevagastadoenelmes) : NaN;
         if (!isNaN(v)) {
-            items.push({ key: nowKey, ano: now.getFullYear(), month: now.getMonth(), gasto: v, partial: true });
+            items.push({
+                key: nowKey, ano: now.getFullYear(), month: now.getMonth(), gasto: v, perMonth: v, partial: true,
+                label: `${MESES_CORTOS[now.getMonth()]} ${String(now.getFullYear()).slice(2)}`, delta: null, deltaPct: null
+            });
         }
     }
-
-    // Variación contra el mes completo anterior
-    let prev = null;
-    items.forEach(it => {
-        it.label = `${MESES_CORTOS[it.month]} ${String(it.ano).slice(2)}`;
-        if (it.partial || prev === null) {
-            it.delta = null;
-            it.deltaPct = null;
-        } else {
-            it.delta = it.gasto - prev.gasto;
-            it.deltaPct = prev.gasto > 0 ? (it.delta / prev.gasto) * 100 : null;
-        }
-        if (!it.partial) prev = it;
-    });
     return items;
 }
-
-const MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
 function formatDeltaCell(it) {
     if (it.partial) return '<span class="text-gray-400 text-xs">en curso</span>';
@@ -2643,30 +2684,33 @@ function formatDeltaCell(it) {
     return `<span class="${up ? 'text-red-600' : 'text-green-600'} font-semibold">${sign}${formatEuro(Math.abs(it.delta))}${pct}</span>`;
 }
 
-function renderCategoryComparison(category) {
+function renderCategoryComparison() {
     const canvas = document.getElementById('history-chart');
     const statsEl = $('#compare-stats');
     const tableEl = $('#compare-table');
-    if (!canvas || !statsEl || !tableEl) return;
+    const catSel = $('#compare-category');
+    if (!canvas || !statsEl || !tableEl || !catSel) return;
+
+    const range = parseInt($('#compare-range').value, 10);
+    const mode = $('#compare-mode').value;
+    const isPago = mode === 'pago';
 
     if (state.activeChart) { state.activeChart.destroy(); state.activeChart = null; }
 
-    const items = getCategoryTimeline(category);
+    const items = getCategoryTimeline(catSel.value, range, mode);
     const done = items.filter(i => !i.partial);
 
     if (items.length === 0) {
-        statsEl.innerHTML = '<p class="text-sm text-gray-400 text-center py-6">Todavía no hay meses archivados para esta categoría.</p>';
+        statsEl.innerHTML = `<p class="text-sm text-gray-400 text-center py-6">${isPago ? 'No hay pagos' : 'No hay meses archivados'} en este periodo.</p>`;
         tableEl.innerHTML = '';
         return;
     }
 
-    // Máximo y mínimo (solo con 3+ meses completos para que tenga sentido)
     let maxIt = null, minIt = null;
     if (done.length >= 3) {
-        maxIt = done.reduce((a, b) => (b.gasto > a.gasto ? b : a));
-        minIt = done.reduce((a, b) => (b.gasto < a.gasto ? b : a));
+        maxIt = done.reduce((a, b) => (b.perMonth > a.perMonth ? b : a));
+        minIt = done.reduce((a, b) => (b.perMonth < a.perMonth ? b : a));
     }
-
     const colors = items.map(i => {
         if (i.partial) return '#bfdbfe';
         if (maxIt && i.key === maxIt.key) return '#ef4444';
@@ -2678,7 +2722,7 @@ function renderCategoryComparison(category) {
         type: 'bar',
         data: {
             labels: items.map(i => i.label),
-            datasets: [{ data: items.map(i => Number(i.gasto.toFixed(2))), backgroundColor: colors, borderRadius: 6 }]
+            datasets: [{ data: items.map(i => Number(i.perMonth.toFixed(2))), backgroundColor: colors, borderRadius: 6 }]
         },
         options: {
             responsive: true,
@@ -2686,7 +2730,16 @@ function renderCategoryComparison(category) {
             plugins: {
                 legend: { display: false },
                 datalabels: { display: false },
-                tooltip: { callbacks: { label: (ctx) => ` ${formatEuro(ctx.parsed.y)}` } }
+                tooltip: {
+                    callbacks: {
+                        label: (ctx) => {
+                            const it = items[ctx.dataIndex];
+                            return isPago
+                                ? ` ${formatEuro(ctx.parsed.y)}/mes (pago de ${formatEuro(it.gasto)})`
+                                : ` ${formatEuro(ctx.parsed.y)}`;
+                        }
+                    }
+                }
             },
             scales: {
                 y: { beginAtZero: true, grid: { color: '#f3f4f6' }, ticks: { color: '#9ca3af', maxTicksLimit: 5 } },
@@ -2695,41 +2748,60 @@ function renderCategoryComparison(category) {
         }
     });
 
-    // Resumen
     if (done.length > 0) {
-        const avg = done.reduce((a, b) => a + b.gasto, 0) / done.length;
+        const avg = done.reduce((a, b) => a + b.perMonth, 0) / done.length;
         const box = (title, value, sub = '') =>
             `<div class="bg-gray-50 rounded-xl p-3 text-center"><p class="text-xs text-gray-500">${title}</p><p class="font-bold text-gray-800">${formatEuro(value)}</p><p class="text-xs text-gray-400">${sub}</p></div>`;
+        const unit = isPago ? '/mes' : '';
         statsEl.innerHTML = `<div class="grid grid-cols-3 gap-2">
-            ${box('Promedio', avg, `${done.length} meses`)}
-            ${maxIt ? box('Más alto', maxIt.gasto, maxIt.label) : ''}
-            ${minIt ? box('Más bajo', minIt.gasto, minIt.label) : ''}
+            ${box('Promedio' + unit, avg, `${done.length} ${isPago ? 'pagos' : 'meses'}`)}
+            ${maxIt ? box('Más alto' + unit, maxIt.perMonth, maxIt.label) : ''}
+            ${minIt ? box('Más bajo' + unit, minIt.perMonth, minIt.label) : ''}
         </div>`;
     } else {
         statsEl.innerHTML = '';
     }
 
-    // Tabla (último mes primero)
-    const rows = [...items].reverse().map(it => `
-        <tr class="border-t border-gray-100">
+    const rows = [...items].reverse().map(it => {
+        if (isPago) {
+            return `<tr class="border-t border-gray-100">
+                <td class="py-2 pr-2 text-gray-600">${it.label}</td>
+                <td class="py-2 pr-2 text-right font-semibold text-gray-800">${formatEuro(it.gasto)}</td>
+                <td class="py-2 pr-2 text-right text-gray-500 text-xs">${it.estimated ? '~' : ''}${it.span} m · ${formatEuro(it.perMonth)}/m</td>
+                <td class="py-2 text-right text-sm">${formatDeltaCell(it)}</td>
+            </tr>`;
+        }
+        return `<tr class="border-t border-gray-100">
             <td class="py-2 pr-2 text-gray-600">${it.label}</td>
             <td class="py-2 pr-2 text-right font-semibold text-gray-800">${formatEuro(it.gasto)}</td>
             <td class="py-2 text-right text-sm">${formatDeltaCell(it)}</td>
-        </tr>`).join('');
-    tableEl.innerHTML = `<table class="w-full text-sm">
-        <thead><tr class="text-xs text-gray-400"><th class="text-left font-medium pb-1">Mes</th><th class="text-right font-medium pb-1">Importe</th><th class="text-right font-medium pb-1">Vs. anterior</th></tr></thead>
-        <tbody>${rows}</tbody></table>`;
+        </tr>`;
+    }).join('');
+    const head = isPago
+        ? '<th class="text-left font-medium pb-1">Mes</th><th class="text-right font-medium pb-1">Pago</th><th class="text-right font-medium pb-1">Cada</th><th class="text-right font-medium pb-1">Vs. anterior (€/mes)</th>'
+        : '<th class="text-left font-medium pb-1">Mes</th><th class="text-right font-medium pb-1">Importe</th><th class="text-right font-medium pb-1">Vs. anterior</th>';
+    tableEl.innerHTML = `<div class="max-h-72 overflow-y-auto"><table class="w-full text-sm">
+        <thead class="sticky top-0 bg-white"><tr class="text-xs text-gray-400">${head}</tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
 }
 
 function setupCategoryComparison() {
-    const select = $('#compare-category');
-    if (!select) return;
+    const catSel = $('#compare-category');
+    const modeSel = $('#compare-mode');
+    const rangeSel = $('#compare-range');
+    if (!catSel || !modeSel || !rangeSel) return;
+
     const cats = [...new Set((state.history || []).map(i => i.categoria))]
         .filter(c => c && normalizeString(c) !== 'total');
-    select.innerHTML = ['Total', ...cats].map(c => `<option value="${c}">${c}</option>`).join('');
-    select.addEventListener('change', () => {
-        triggerHaptic('light');
-        renderCategoryComparison(select.value);
-    });
-    renderCategoryComparison('Total');
+    catSel.innerHTML = ['Total', ...cats].map(c => `<option value="${c}">${c}</option>`).join('');
+
+    const applyDefaultMode = () => {
+        modeSel.value = PERIODIC_DEFAULT.includes(normalizeString(catSel.value)) ? 'pago' : 'mes';
+    };
+    catSel.addEventListener('change', () => { applyDefaultMode(); triggerHaptic('light'); renderCategoryComparison(); });
+    rangeSel.addEventListener('change', renderCategoryComparison);
+    modeSel.addEventListener('change', renderCategoryComparison);
+
+    applyDefaultMode();
+    renderCategoryComparison();
 }
