@@ -1238,20 +1238,14 @@ function renderMonthlyAnalysisReport(data, year, month) {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const reportDate = new Date(year, month - 1, 1);
-    const isReviewPeriod = data.monthStatus === 'Abierto' && reportDate < today;
+    const isPastMonth = (year * 12 + (month - 1)) < (now.getFullYear() * 12 + now.getMonth());
 
-    if (isReviewPeriod) {
+    if (isPastMonth) {
         actionButtonsHTML = `
-            <div class="mb-4 p-4 bg-yellow-50 border border-yellow-200 rounded-2xl text-center shadow-sm">
-                <p class="text-sm text-yellow-800 font-bold mb-3">⚠️ Este mes está en período de revisión</p>
-                <div class="flex flex-col sm:flex-row gap-2 justify-center">
-                    <button id="add-forgotten-expense-btn" data-year="${year}" data-month="${month}" class="bg-white border border-yellow-300 text-yellow-800 text-sm font-bold px-4 py-2.5 rounded-xl hover:bg-yellow-100 transition shadow-sm">
-                        + Gasto Olvidado
-                    </button>
-                    <button id="archive-month-btn" data-year="${year}" data-month="${month}" class="bg-yellow-500 text-white text-sm font-bold px-4 py-2.5 rounded-xl hover:bg-yellow-600 transition shadow-sm">
-                        🔒 Cerrar y Archivar
-                    </button>
-                </div>
+            <div class="mb-4 text-center">
+                <button id="add-forgotten-expense-btn" data-year="${year}" data-month="${month}" class="bg-white border border-gray-200 text-gray-600 text-sm font-semibold px-4 py-2 rounded-xl hover:bg-gray-50 transition shadow-sm">
+                    + Gasto olvidado
+                </button>
             </div>`;
     }
 
